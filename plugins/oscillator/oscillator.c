@@ -15,9 +15,11 @@ typedef struct {
     float phase[MAX_VOICES];
     float frequency[MAX_VOICES];
     float amplitude[MAX_VOICES];
+    float target_amplitude[MAX_VOICES];
     int active_notes[121];
     int active_voices[MAX_VOICES];
     int num_active_voices;
+    int release_samples[MAX_VOICES];
 } oscillator_data_t;
 
 static int oscillator_init(plugin_instance_t *plugin)
@@ -31,7 +33,9 @@ static int oscillator_init(plugin_instance_t *plugin)
         data->phase[i] = 0.0f;
         data->frequency[i] = 0.0f;
         data->amplitude[i] = 0.5f;
+        data->target_amplitude[i] = 0.5f;
         data->active_voices[i] = -1;
+        data->release_samples[i] = 0;
     }
 
     for (int i = 0; i < 121; i++) {
@@ -55,6 +59,7 @@ static void oscillator_cleanup(plugin_instance_t *plugin)
 static void oscillator_process(plugin_instance_t *plugin, float *output, int frames)
 {
     oscillator_data_t *data = plugin->user_data;
+    const float release_coefficient = 0.9995f;
 
     if (data->num_active_voices == 0) {
         for (int i = 0; i < frames * 2; i++) {
@@ -66,8 +71,14 @@ static void oscillator_process(plugin_instance_t *plugin, float *output, int fra
     for (int i = 0; i < frames * 2; i++) {
         float sample = 0.0f;
         for (int voice = 0; voice < MAX_VOICES; voice++) {
-            if (data->active_voices[voice] >= 0) {
-                sample += data->amplitude[voice] * sinf(data->phase[voice]);
+            if (data->active_voices[voice] >= 0 || data->release_samples[voice] > 0) {
+                if (data->release_samples[voice] > 0) {
+                    data->amplitude[voice] *= release_coefficient;
+                    data->release_samples[voice]--;
+                }
+                if (data->amplitude[voice] > 0.001f) {
+                    sample += data->amplitude[voice] * sinf(data->phase[voice]);
+                }
                 data->phase[voice] += (data->frequency[voice] / 48000.0f) * 6.28318530718f;
                 if (data->phase[voice] > 6.28318530718f) {
                     data->phase[voice] -= 6.28318530718f;
@@ -121,6 +132,7 @@ static void oscillator_handle_note(plugin_instance_t *plugin, int channel, int n
             data->active_notes[note] = -1;
             data->active_voices[voice] = -1;
             data->frequency[voice] = 0.0f;
+            data->release_samples[voice] = 960;
             data->num_active_voices--;
         }
     }
