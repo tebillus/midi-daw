@@ -73,6 +73,13 @@ int midi_cleanup(midi_context_t *ctx);
  */
 int midi_register_handler(midi_context_t *ctx, int type, midi_handler_fn fn, void *data);
 
+/* Function: midi_unregister_handler
+ * Purpose: Unregister handler for specific MIDI event type
+ * Parameters: ctx (MIDI context), type (event type)
+ * Returns: 0 on success
+ */
+int midi_unregister_handler(midi_context_t *ctx, int type);
+
 /* Function: midi_set_cc_mapping
  * Purpose: Map MIDI CC to plugin parameter ID
  * Parameters: ctx (MIDI context), cc (controller number), param_id (parameter ID)

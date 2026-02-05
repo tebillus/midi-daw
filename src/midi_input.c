@@ -150,6 +150,22 @@ int midi_register_handler(midi_context_t *ctx, int type, midi_handler_fn fn, voi
     return 0;
 }
 
+/* Function: midi_unregister_handler
+ * Purpose: Unregister handler for specific MIDI event type
+ * Parameters: ctx (MIDI context), type (event type)
+ * Returns: 0 on success
+ */
+int midi_unregister_handler(midi_context_t *ctx, int type)
+{
+    if (type < 0 || type >= MAX_MIDI_HANDLERS) {
+        return -1;
+    }
+
+    ctx->handlers[type] = NULL;
+    ctx->handler_data[type] = NULL;
+    return 0;
+}
+
 /* Function: midi_set_cc_mapping
  * Purpose: Map MIDI CC number to plugin parameter ID
  * Parameters: ctx (MIDI context), cc (controller number 0-127), param_id (parameter ID)

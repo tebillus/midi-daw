@@ -17,6 +17,7 @@
 #include "midi_input.h"
 #include "plugin_system.h"
 #include "audio_graph.h"
+#include "mapping_loader.h"
 
 /* Audio buffer size */
 #define BUFFER_FRAMES 128
@@ -126,6 +127,7 @@ int main(int argc, char **argv)
     midi_context_t midi;
     plugin_manager_t plugins;
     audio_graph_t graph;
+    mapping_manager_t mappings;
 
     /* Audio output buffer */
     int32_t output_buffer[BUFFER_FRAMES * 2];
@@ -164,11 +166,55 @@ int main(int argc, char **argv)
         audio_cleanup(&audio);
         return 1;
     }
+    g_audio_graph = &graph;
 
-    /* Register MIDI handlers */
+    /* Initialize mapping system */
+    printf("Initializing mapping system...\n");
+    if (mapping_init(&mappings, MAX_MAPPINGS) < 0) {
+        fprintf(stderr, "Failed to initialize mapping system\n");
+        audio_graph_cleanup(&graph);
+        plugin_cleanup(&plugins);
+        midi_cleanup(&midi);
+        audio_cleanup(&audio);
+        return 1;
+    }
+
+    /* Get mapping directory from environment or default */
+    const char *mapping_dir = getenv("MIDI_DAW_MAPPING_DIR");
+    if (!mapping_dir) {
+        mapping_dir = "./mappings";
+    }
+
+    /* Load mapping presets */
+    printf("Loading mapping presets...\n");
+
+    char synth_path[512];
+    snprintf(synth_path, sizeof(synth_path), "%s/synth_basic.so", mapping_dir);
+    int synth_map_idx = mapping_load(&mappings, synth_path);
+    if (synth_map_idx < 0) {
+        printf("Warning: Could not load synth_basic mapping from %s\n", synth_path);
+    } else {
+        printf("Loaded synth_basic mapping at slot %d\n", synth_map_idx);
+    }
+
+    char drums_path[512];
+    snprintf(drums_path, sizeof(drums_path), "%s/drums_basic.so", mapping_dir);
+    int drums_map_idx = mapping_load(&mappings, drums_path);
+    if (drums_map_idx < 0) {
+        printf("Warning: Could not load drums_basic mapping from %s\n", drums_path);
+    } else {
+        printf("Loaded drums_basic mapping at slot %d\n", drums_map_idx);
+    }
+
+    /* Activate first mapping */
+    if (mappings.count > 0) {
+        mapping_activate(&mappings, &midi, &plugins, 0);
+    }
+
+    /* Register MIDI handlers for notes */
     midi_register_handler(&midi, SND_SEQ_EVENT_NOTEON, handle_note_on, &plugins);
     midi_register_handler(&midi, SND_SEQ_EVENT_NOTEOFF, handle_note_off, &plugins);
-    midi_register_handler(&midi, SND_SEQ_EVENT_CONTROLLER, handle_controller, &plugins);
+    /* Controller handling is now done by mapping presets */
 
     /* Load default plugins */
     printf("Loading plugins...\n");
@@ -202,7 +248,10 @@ int main(int argc, char **argv)
     /* Set up non-blocking keyboard */
     setup_keyboard_nonblocking();
 
-    printf("\nMIDI DAW running. Press W for oscillator, E for fluidsynth. R to reload, Q to quit.\n\n");
+    printf("\nMIDI DAW running.\n");
+    printf("  Plugins: W=oscillator, E=fluidsynth, R=reload plugin\n");
+    printf("  Mappings: 1=synth_basic, 2=drums_basic, 3=next, 4=prev\n");
+    printf("  Q=quit\n\n");
 
     /* Main processing loop */
     while (running) {
@@ -242,6 +291,30 @@ int main(int argc, char **argv)
                     printf("\nSwitching to fluidsynth plugin\n");
                     plugin_select(&plugins, 1);
                     break;
+
+                case '1':
+                    /* Activate synth_basic mapping */
+                    printf("\nActivating synth_basic mapping\n");
+                    mapping_select(&mappings, &midi, &plugins, 0);
+                    break;
+
+                case '2':
+                    /* Activate drums_basic mapping */
+                    printf("\nActivating drums_basic mapping\n");
+                    mapping_select(&mappings, &midi, &plugins, 1);
+                    break;
+
+                case '3':
+                    /* Next mapping */
+                    printf("\nSwitching to next mapping\n");
+                    mapping_next(&mappings, &midi, &plugins);
+                    break;
+
+                case '4':
+                    /* Previous mapping */
+                    printf("\nSwitching to previous mapping\n");
+                    mapping_prev(&mappings, &midi, &plugins);
+                    break;
             }
         }
 
@@ -258,6 +331,7 @@ int main(int argc, char **argv)
     printf("\nShutting down...\n");
 
     /* Cleanup subsystems */
+    mapping_cleanup(&mappings);
     audio_graph_cleanup(&graph);
     plugin_cleanup(&plugins);
     midi_cleanup(&midi);

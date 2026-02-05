@@ -131,7 +131,6 @@ static void oscillator_handle_note(plugin_instance_t *plugin, int channel, int n
             int voice = data->active_notes[note];
             data->active_notes[note] = -1;
             data->active_voices[voice] = -1;
-            data->frequency[voice] = 0.0f;
             data->release_samples[voice] = 960;
             data->num_active_voices--;
         }

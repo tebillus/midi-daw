@@ -4,6 +4,7 @@
  */
 
 #include "audio_backend.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,9 +21,26 @@ int audio_init(audio_context_t *ctx, const char *device)
 {
     int err;
 
-    /* Open PCM device for playback */
-    err = snd_pcm_open(&ctx->handle, device, SND_PCM_STREAM_PLAYBACK, 0);
-    if (err < 0) {
+    static const char *devices[] = {
+        "default",
+        "sysdefault",
+        "plughw:0",
+        "pulse",
+        NULL
+    };
+
+    const char **dev = (device && strcmp(device, "default") != 0) ? &device : devices;
+
+    for (int i = 0; dev[i] != NULL; i++) {
+        err = snd_pcm_open(&ctx->handle, dev[i], SND_PCM_STREAM_PLAYBACK, 0);
+        if (err >= 0) {
+            printf("Opened audio device: %s\n", dev[i]);
+            break;
+        }
+    }
+
+    if (!ctx->handle) {
+        fprintf(stderr, "Failed to open any audio device\n");
         return -1;
     }
 
