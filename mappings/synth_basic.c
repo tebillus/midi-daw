@@ -75,7 +75,9 @@ int mapping_unapply(void *midi_ptr)
 {
     midi_context_t *midi = (midi_context_t *)midi_ptr;
 
-    midi_unregister_handler(midi, SND_SEQ_EVENT_CONTROLLER);
-    midi_unregister_handler(midi, SND_SEQ_EVENT_PGMCHANGE);
+    if (midi) {
+        midi_unregister_handler(midi, SND_SEQ_EVENT_CONTROLLER);
+        midi_unregister_handler(midi, SND_SEQ_EVENT_PGMCHANGE);
+    }
     return 0;
 }
