@@ -59,6 +59,9 @@ typedef struct {
     void (*handle_note)(struct plugin_instance *plugin, int channel, int note, int velocity);
     void (*handle_cc)(struct plugin_instance *plugin, int channel, int cc, int value);
 
+    /* Optional pitch modulation from CC1 (mod wheel) */
+    void (*handle_pitch_mod)(struct plugin_instance *plugin, float semitones);
+
     /* Metadata */
     param_info_t *params;
     int num_params;

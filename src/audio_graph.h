@@ -14,6 +14,8 @@
 #define REVERB_COMB_COUNT 4
 #define REVERB_ALLPASS_COUNT 2
 
+#define PITCH_HISTORY_SIZE 1024
+
 typedef struct {
     float *buffer;
     int delay;
@@ -38,11 +40,20 @@ typedef struct {
 } reverb_processor_t;
 
 typedef struct {
+    float amount;
+    float *history_buffer;
+    int history_index;
+    float read_pos;
+    float sample_rate;
+} pitch_mod_t;
+
+typedef struct {
     plugin_manager_t *plugin_mgr;
     audio_context_t *audio;
     float *temp_buffer;
     int frames_per_buffer;
     reverb_processor_t reverb;
+    pitch_mod_t pitch_mod;
 } audio_graph_t;
 
 /* Function: audio_graph_init
@@ -71,6 +82,25 @@ int audio_graph_cleanup(audio_graph_t *graph);
  * Parameters: graph (audio graph), level (reverb amount)
  */
 void audio_graph_set_reverb(audio_graph_t *graph, float level);
+
+/* Function: audio_graph_set_pitch_mod
+ * Purpose: Set pitch modulation from CC 01 (mod wheel)
+ * Parameters: graph (audio graph), value (0-127 from CC01)
+ *
+ * CC 01 range is 0-127. For pitch modulation:
+ *   0-63: negative pitch shift (downward)
+ *   64: no pitch shift (center)
+ *   65-127: positive pitch shift (upward)
+ * Maps to approximately +/- 1 octave range.
+ */
+void audio_graph_set_pitch_mod(audio_graph_t *graph, int value);
+
+/* Function: audio_graph_get_pitch_mod
+ * Purpose: Get current pitch modulation amount (-1.0 to 1.0)
+ * Parameters: graph (audio graph)
+ * Returns: pitch modulation amount in semitones
+ */
+float audio_graph_get_pitch_mod(audio_graph_t *graph);
 
 extern audio_graph_t *g_audio_graph;
 

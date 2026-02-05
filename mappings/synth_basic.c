@@ -38,6 +38,15 @@ static void handle_cc_synth(const snd_seq_event_t *ev, void *user_data)
     int value = ev->data.control.value;
 
     switch (cc) {
+        case 1:
+            if (g_audio_graph) {
+                audio_graph_set_pitch_mod(g_audio_graph, value);
+                float pitch_amount = audio_graph_get_pitch_mod(g_audio_graph);
+                if (plugin && plugin->desc->vtable.handle_pitch_mod) {
+                    plugin->desc->vtable.handle_pitch_mod(plugin->desc, pitch_amount);
+                }
+            }
+            break;
         case 70:
             if (g_audio_graph) {
                 audio_graph_set_reverb(g_audio_graph, value / 127.0f);

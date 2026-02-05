@@ -20,6 +20,7 @@ typedef struct {
     int active_voices[MAX_VOICES];
     int num_active_voices;
     int release_samples[MAX_VOICES];
+    float pitch_mod_amount;
 } oscillator_data_t;
 
 static int oscillator_init(plugin_instance_t *plugin)
@@ -43,6 +44,7 @@ static int oscillator_init(plugin_instance_t *plugin)
     }
 
     data->num_active_voices = 0;
+    data->pitch_mod_amount = 0.0f;
 
     plugin->user_data = data;
     return 0;
@@ -60,6 +62,7 @@ static void oscillator_process(plugin_instance_t *plugin, float *output, int fra
 {
     oscillator_data_t *data = plugin->user_data;
     const float release_coefficient = 0.9995f;
+    float pitch_multiplier = powf(2.0f, data->pitch_mod_amount / 12.0f);
 
     if (data->num_active_voices == 0) {
         for (int i = 0; i < frames * 2; i++) {
@@ -79,7 +82,7 @@ static void oscillator_process(plugin_instance_t *plugin, float *output, int fra
                 if (data->amplitude[voice] > 0.001f) {
                     sample += data->amplitude[voice] * sinf(data->phase[voice]);
                 }
-                data->phase[voice] += (data->frequency[voice] / 48000.0f) * 6.28318530718f;
+                data->phase[voice] += (data->frequency[voice] * pitch_multiplier / 48000.0f) * 6.28318530718f;
                 if (data->phase[voice] > 6.28318530718f) {
                     data->phase[voice] -= 6.28318530718f;
                 }
@@ -137,6 +140,12 @@ static void oscillator_handle_note(plugin_instance_t *plugin, int channel, int n
     }
 }
 
+static void oscillator_handle_pitch_mod(plugin_instance_t *plugin, float semitones)
+{
+    oscillator_data_t *data = plugin->user_data;
+    data->pitch_mod_amount = semitones;
+}
+
 static plugin_instance_t oscillator_plugin = {
     .name = "oscillator",
     .user_data = NULL,
@@ -145,6 +154,7 @@ static plugin_instance_t oscillator_plugin = {
         .cleanup = oscillator_cleanup,
         .process = oscillator_process,
         .handle_note = oscillator_handle_note,
+        .handle_pitch_mod = oscillator_handle_pitch_mod,
     }
 };
 

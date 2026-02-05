@@ -8,6 +8,7 @@
 #include "audio_graph.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define AUDIO_FRAMES 128
 
@@ -16,6 +17,73 @@ static const int ALLPASS_DELAYS[REVERB_ALLPASS_COUNT] = { 556, 441 };
 
 audio_graph_t *g_audio_graph = NULL;
 
+/* Function: pitch_mod_init
+ * Purpose: Initialize pitch modulation with history buffer
+ * Parameters: pitch (pitch mod), sample_rate (audio sample rate)
+ */
+static void pitch_mod_init(pitch_mod_t *pitch, float sample_rate)
+{
+    pitch->amount = 0.0f;
+    pitch->history_buffer = calloc(PITCH_HISTORY_SIZE, sizeof(float));
+    pitch->history_index = 0;
+    pitch->read_pos = 0.0f;
+    pitch->sample_rate = sample_rate;
+}
+
+/* Function: pitch_mod_cleanup
+ * Purpose: Release pitch modulation history buffer
+ * Parameters: pitch (pitch mod)
+ */
+static void pitch_mod_cleanup(pitch_mod_t *pitch)
+{
+    if (pitch->history_buffer) {
+        free(pitch->history_buffer);
+        pitch->history_buffer = NULL;
+    }
+}
+
+/* Function: pitch_mod_process
+ * Purpose: Apply pitch shift to stereo buffer using resampling
+ * Parameters: pitch (pitch mod), buffer (stereo buffer), frames (sample count)
+ *
+ * Uses linear interpolation resampling to shift pitch.
+ * Positive amount = pitch up (faster playback rate)
+ * Negative amount = pitch down (slower playback rate)
+ */
+static void pitch_mod_process(pitch_mod_t *pitch, float *buffer, int frames)
+{
+    if (!pitch->history_buffer) {
+        return;
+    }
+
+    if (pitch->amount > -0.01f && pitch->amount < 0.01f) {
+        return;
+    }
+
+    float speed = powf(2.0f, pitch->amount / 12.0f);
+
+    for (int i = 0; i < frames * 2; i++) {
+        int idx1 = (int)pitch->read_pos;
+        int idx2 = (idx1 + 1) % PITCH_HISTORY_SIZE;
+        float frac = pitch->read_pos - idx1;
+
+        float sample1 = pitch->history_buffer[idx1];
+        float sample2 = pitch->history_buffer[idx2];
+        float output_sample = sample1 + (sample2 - sample1) * frac;
+
+        pitch->history_buffer[pitch->history_index] = buffer[i];
+        pitch->history_index = (pitch->history_index + 1) % PITCH_HISTORY_SIZE;
+
+        buffer[i] = output_sample;
+
+        pitch->read_pos += speed;
+        if (pitch->read_pos >= PITCH_HISTORY_SIZE) {
+            pitch->read_pos -= PITCH_HISTORY_SIZE;
+        } else if (pitch->read_pos < 0.0f) {
+            pitch->read_pos += PITCH_HISTORY_SIZE;
+        }
+    }
+}
 /* Function: reverb_comb_init
  * Purpose: Initialize comb filter with delay and feedback
  * Parameters: comb (comb filter), delay_samples (buffer size), feedback (feedback coefficient)
@@ -122,6 +190,8 @@ int audio_graph_init(audio_graph_t *graph, plugin_manager_t *mgr, audio_context_
     graph->reverb.dry_level = 1.0f;
     graph->reverb.sample_rate = 48000.0f;
 
+    pitch_mod_init(&graph->pitch_mod, 48000.0f);
+
     for (int i = 0; i < REVERB_COMB_COUNT; i++) {
         reverb_comb_init(&graph->reverb.combs[i], COMB_DELAYS[i]);
     }
@@ -194,6 +264,7 @@ int audio_graph_process(audio_graph_t *graph, int32_t *output)
     }
 
     apply_schroeder_reverb(graph, graph->temp_buffer, frames);
+    pitch_mod_process(&graph->pitch_mod, graph->temp_buffer, frames);
 
     for (int i = 0; i < frames * 2; i++) {
         float sample = graph->temp_buffer[i];
@@ -225,6 +296,8 @@ int audio_graph_cleanup(audio_graph_t *graph)
         reverb_allpass_cleanup(&graph->reverb.allpasses[i]);
     }
 
+    pitch_mod_cleanup(&graph->pitch_mod);
+
     return 0;
 }
 
@@ -245,4 +318,33 @@ void audio_graph_set_reverb(audio_graph_t *graph, float level)
     graph->reverb.dry_level = 1.0f - level * 0.4f;
 
     graph->reverb.enabled = (level > 0.001f) ? 1 : 0;
+}
+
+/* Function: audio_graph_set_pitch_mod
+ * Purpose: Set pitch modulation from CC 01 (mod wheel)
+ * Parameters: graph (audio graph), value (0-127 from CC01)
+ *
+ * CC 01 range is 0-127. For pitch modulation:
+ *   0-63: negative pitch shift (downward)
+ *   64: no pitch shift (center)
+ *   65-127: positive pitch shift (upward)
+ * Maps to approximately +/- 1 octave range.
+ */
+void audio_graph_set_pitch_mod(audio_graph_t *graph, int value)
+{
+    if (value < 0) value = 0;
+    if (value > 127) value = 127;
+
+    float normalized = (float)value / 127.0f;
+    graph->pitch_mod.amount = (normalized - 0.5f) * 2.0f;
+}
+
+/* Function: audio_graph_get_pitch_mod
+ * Purpose: Get current pitch modulation amount
+ * Parameters: graph (audio graph)
+ * Returns: pitch modulation amount in semitones (-1.0 to 1.0)
+ */
+float audio_graph_get_pitch_mod(audio_graph_t *graph)
+{
+    return graph->pitch_mod.amount;
 }

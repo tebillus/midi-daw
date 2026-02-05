@@ -29,10 +29,6 @@ static int fluidsound_init(plugin_instance_t *plugin)
         return -1;
     }
 
-    /* Configure audio settings */
-    fluid_settings_setint(data->settings, "audio.sample-rate", 48000);
-    fluid_settings_setint(data->settings, "audio.period-size", 512);
-
     /* Create synthesizer */
     data->synth = new_fluid_synth(data->settings);
     if (!data->synth) {
@@ -122,6 +118,19 @@ static void fluidsound_handle_cc(plugin_instance_t *plugin, int channel, int cc,
     fluid_synth_cc(data->synth, channel, cc, value);
 }
 
+/* Function: fluidsound_handle_pitch_mod
+ * Purpose: Handle pitch modulation (no-op for fluidsynth)
+ * Parameters: plugin (instance), semitones (pitch shift amount)
+ *
+ * Fluidsynth handles pitch via bank/program selection, not CC1 modulation.
+ * This callback exists for API compatibility but has no effect.
+ */
+static void fluidsound_handle_pitch_mod(plugin_instance_t *plugin, float semitones)
+{
+    (void)plugin;
+    (void)semitones;
+}
+
 /* Static plugin instance */
 static plugin_instance_t fluidsound_plugin = {
     .name = "fluidsound",
@@ -132,6 +141,7 @@ static plugin_instance_t fluidsound_plugin = {
         .process = fluidsound_process,
         .handle_note = fluidsound_handle_note,
         .handle_cc = fluidsound_handle_cc,
+        .handle_pitch_mod = fluidsound_handle_pitch_mod,
     }
 };
 
