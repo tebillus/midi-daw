@@ -3,20 +3,19 @@
  * CC Mappings:
  *   CC1  (Mod Wheel)    -> swing/timing
  *   CC7  (Volume)       -> master volume
- *   CC10 (Pan)          -> pan
+ *   CC10 (Pan)           -> pan
  *   CC11 (Expression)   -> velocity sensitivity
  *   CC71 (Resonance)    -> decay adjustment
- *   CC91 (Reverb)       -> reverb send
- *   CC93 (Chorus)       -> chorus send
+ *   CC91 (Reverb)        -> reverb send
+ *   CC93 (Chorus)        -> chorus send
  *
  * PC Mappings:
  *   PC0  -> Oscillator (kick/snare variations)
  *   PC1  -> Fluidsynth (drum kits)
  */
 
-#include "../mappings/mapping_common.h"
-#include "../src/midi_input.h"
-#include "../src/plugin_system.h"
+#include "../include/plugin_api.h"
+#include "../src/daw.h"
 
 const char *mapping_get_name(void)
 {

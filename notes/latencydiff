@@ -1,0 +1,29 @@
+Based on the investigation, the key difference is in the audio buffer settings.
+
+Default Audio Buffer Settings
+
+FluidSynth (from src/drivers/fluid_adriver.c:232-241):
+
+- Linux: period-size=64, periods=16 (1024 samples total)
+- Windows: period-size=512, periods=8 (4096 samples total)
+
+Qsynth (from src/qsynthOptions.cpp:800-806):
+
+- Linux: period-size=64, periods=2 (128 samples total)
+- Windows: period-size=512, periods=8 (4096 samples total)
+
+Latency Calculation
+
+At 44100 Hz sample rate:
+
+- FluidSynth: (1024/44100) × 1000 ≈ 23.2 ms
+- Qsynth: (128/44100) × 1000 ≈ 2.9 ms
+
+This is approximately 8x lower latency with qsynth on Linux, which explains your experience.
+
+Why the Difference?
+
+The critical difference is the number of periods (buffers). FluidSynth defaults to 16 periods for stability, while qsynth uses only 2. Fewer periods means less total buffering and therefore lower latency, though with a tradeoff of potentially more audio dropouts if the system can't keep up.
+When using JACK, both inherit JACK's buffer size settings, but the internal FluidSynth buffering still adds latency on top of that. Qsynth's GUI also makes it easy to fine-tune these settings for your specific hardware.
+
+▣  Plan · minimax-m2.1-free · 1m 26s

@@ -3,13 +3,12 @@
  * Handles MIDI event processing using dispatch tables.
  */
 
-#include "midi_input.h"
-#include "audio_graph.h"
+#include "daw.h"
 #include <stdlib.h>
 #include <string.h>
 
-#define MIDI_CLIENT 20  /* MPK88 client ID */
-#define MIDI_PORT 0    /* Port on MPK88 */
+#define MIDI_CLIENT 20
+#define MIDI_PORT 0
 
 /* Function: midi_init
  * Purpose: Initialize ALSA sequencer MIDI input and subscribe to MPK88
@@ -20,29 +19,24 @@ int midi_init(midi_context_t *ctx)
 {
     int err;
 
-    /* Clear all handler pointers and data */
     for (int i = 0; i < MAX_MIDI_HANDLERS; i++) {
         ctx->handlers[i] = NULL;
         ctx->handler_data[i] = NULL;
     }
 
-    /* Clear CC mapping */
     memset(ctx->cc_mapping, 0, sizeof(ctx->cc_mapping));
 
-    /* Open ALSA sequencer for both input and output */
     err = snd_seq_open(&ctx->handle, "default", SND_SEQ_OPEN_DUPLEX, 0);
     if (err < 0) {
         return -1;
     }
 
-    /* Set client name */
     err = snd_seq_set_client_name(ctx->handle, "midi-daw");
     if (err < 0) {
         snd_seq_close(ctx->handle);
         return -1;
     }
 
-    /* Create input port */
     snd_seq_port_info_t *port_info;
     snd_seq_port_info_alloca(&port_info);
     snd_seq_port_info_set_name(port_info, "input");
@@ -57,7 +51,6 @@ int midi_init(midi_context_t *ctx)
 
     ctx->input_port = snd_seq_port_info_get_port(port_info);
 
-    /* Subscribe to MPK88 output (client 20, port 0) */
     snd_seq_port_subscribe_t *subscription;
     snd_seq_port_subscribe_alloca(&subscription);
 
@@ -89,30 +82,24 @@ int midi_init(midi_context_t *ctx)
  */
 int midi_process(midi_context_t *ctx)
 {
-    int err;
-
-    /* Check for pending events */
     int num = snd_seq_event_input_pending(ctx->handle, 1);
     if (num <= 0) {
         return 0;
     }
 
-    /* Process all available events */
     while (num > 0) {
         snd_seq_event_t *ev;
 
-        err = snd_seq_event_input(ctx->handle, &ev);
+        int err = snd_seq_event_input(ctx->handle, &ev);
         if (err < 0) {
             break;
         }
 
-        /* Dispatch event using registered handler (data-driven, no switch) */
         int event_type = ev->type;
         if (event_type >= 0 && event_type < MAX_MIDI_HANDLERS && ctx->handlers[event_type]) {
             ctx->handlers[event_type](ev, ctx->handler_data[event_type]);
         }
 
-        /* Free event */
         snd_seq_free_event(ev);
         num--;
     }

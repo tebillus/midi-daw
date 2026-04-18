@@ -1,0 +1,4 @@
+need to clean up the structs and code in plugin_system{.h, .c} to remove duplicate code that isn't being used by oscillator.c, which uses plugin_api.h instead
+
+
+need to remove function prototypes from .h files

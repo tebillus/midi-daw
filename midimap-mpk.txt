@@ -1,0 +1,65 @@
+mpk mini
+
+note 48-72 (default keyboard)
+
+note 36-43 (default drumpad, channnel 9)
+
+most things (% drumpads) are at channel 0
+
+controller 1 (left knob)
+
+controller 70-77 (the right knobs)
+
+
+arpeggiator   on/off    tap tempo (this changes the bpm o the mpk's screen; it resets upon unplugging)
+
+
+oct - or oct +  (for octave) (either button shifts the note field (48-72) + or - 12 notes)
+
+                              e.g. n. 48 + (oct-) = n. 36; n. 48 + (oct+) = n. 60
+
+full level    note repeat     (they have to do with the arpeggiator?)
+
+
+[pad controls]
+
+bank a/b (default is a; b shifts the drumpad field up 8 notes)
+
+cc (control change) turns pad notes 36-43 into controllers 16-23
+
+program change turns pad notes 36-43 into programs 0-7
+
+program select = ???
+
+
+combinations
+
+n. (36-43) + (bank a/b) = n. 44-51
+
+n. 36-43 + (cc) = controllers 16-23
+
+n. 36-43 + (prog change) = programs 0-7
+
+n. 36-43 + (bank a/b) + (cc) = controllers 24-31
+
+n. 36-43 + (bank a/b) + (prog change) = programs 8-15
+
+
+i guess they call the following pulse code modulation?
+
+
+note on event catches the velocity at the time the note was pressed (or the value)
+
+after you stop physically contacting the note, note off event is triggered which shuts off the note and presents a 0 as velocity/value
+
+
+cc. values range 0 - 127
+
+cc 01 -- left to right; 00000 --> 08192 (center, no modification) --> 16383
+
+         in aseqdump; the values are -8192 (left) to 0 (center) to 8191 (right)
+
+      -- down-up; 0 - 127 (as before)
+
+
+

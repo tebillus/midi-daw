@@ -1,0 +1,13 @@
+# SoundFont Configuration
+# Add SoundFont files here for use with FluidSynth plugin
+
+soundfonts:
+  - name: "FluidR3_GM"
+    file: "/usr/share/soundfonts/FluidR3_GM.sf2"
+
+  - name: "FluidR3_GM_alternate"
+    file: "/usr/share/soundfonts/FluidR3_GS.sf2"
+
+  # Add more SoundFonts below
+  # - name: "MyCustomSound"
+  #   file: "/path/to/mysound.sf2"

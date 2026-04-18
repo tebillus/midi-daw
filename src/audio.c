@@ -1,21 +1,143 @@
-/* Audio Graph Implementation
+/* Audio - ALSA PCM backend and DSP processing pipeline
  *
- * Coordinates plugin audio processing and buffer management.
- * Implements Schroeder reverb algorithm with parallel comb filters
- * and series all-pass filters for natural-sounding reverberation.
+ * Handles ALSA audio output, Schroeder reverb, pitch modulation,
+ * and plugin audio processing coordination.
  */
 
-#include "audio_graph.h"
+#include "daw.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
+#define DEFAULT_RATE 48000
+#define DEFAULT_CHANNELS 2
+#define DEFAULT_FRAMES 128
 #define AUDIO_FRAMES 128
 
 static const int COMB_DELAYS[REVERB_COMB_COUNT] = { 1116, 1188, 1277, 1356 };
 static const int ALLPASS_DELAYS[REVERB_ALLPASS_COUNT] = { 556, 441 };
 
 audio_graph_t *g_audio_graph = NULL;
+
+/* ============================================================
+ * ALSA PCM Backend (internal)
+ * ============================================================ */
+
+/* Function: audio_init
+ * Purpose: Initialize ALSA PCM audio output device
+ * Parameters: ctx (audio context pointer), device (ALSA device name)
+ * Returns: 0 on success, negative on failure
+ */
+static int audio_init(audio_context_t *ctx, const char *device)
+{
+    int err;
+
+    static const char *devices[] = {
+        "default",
+        "sysdefault",
+        "plughw:0",
+        "pulse",
+        NULL
+    };
+
+    const char **dev = (device && strcmp(device, "default") != 0) ? &device : devices;
+
+    for (int i = 0; dev[i] != NULL; i++) {
+        err = snd_pcm_open(&ctx->handle, dev[i], SND_PCM_STREAM_PLAYBACK, 0);
+        if (err >= 0) {
+            printf("Opened audio device: %s\n", dev[i]);
+            break;
+        }
+    }
+
+    if (!ctx->handle) {
+        fprintf(stderr, "Failed to open any audio device\n");
+        return -1;
+    }
+
+    snd_pcm_hw_params_t *hw_params;
+    snd_pcm_hw_params_alloca(&hw_params);
+    snd_pcm_hw_params_any(ctx->handle, hw_params);
+
+    snd_pcm_hw_params_set_access(ctx->handle, hw_params, SND_PCM_ACCESS_RW_INTERLEAVED);
+    snd_pcm_hw_params_set_format(ctx->handle, hw_params, SND_PCM_FORMAT_S16_LE);
+    snd_pcm_hw_params_set_channels(ctx->handle, hw_params, DEFAULT_CHANNELS);
+
+    unsigned int rate = DEFAULT_RATE;
+    snd_pcm_hw_params_set_rate_near(ctx->handle, hw_params, &rate, 0);
+
+    snd_pcm_hw_params_set_buffer_size(ctx->handle, hw_params, DEFAULT_FRAMES);
+
+    err = snd_pcm_hw_params(ctx->handle, hw_params);
+    if (err < 0) {
+        snd_pcm_close(ctx->handle);
+        ctx->handle = NULL;
+        return -1;
+    }
+
+    ctx->buffer_size = DEFAULT_FRAMES * DEFAULT_CHANNELS;
+    ctx->buffer = malloc(ctx->buffer_size * sizeof(int32_t));
+    if (!ctx->buffer) {
+        snd_pcm_close(ctx->handle);
+        ctx->handle = NULL;
+        return -1;
+    }
+
+    ctx->rate = rate;
+    ctx->channels = DEFAULT_CHANNELS;
+
+    snd_pcm_prepare(ctx->handle);
+
+    return 0;
+}
+
+/* Function: audio_write
+ * Purpose: Write audio frames to PCM device
+ * Parameters: ctx (audio context), data (sample data), frames (frame count)
+ * Returns: number of frames written, negative on failure
+ */
+static int audio_write(audio_context_t *ctx, const int32_t *data, int frames)
+{
+    int16_t *output = (int16_t *)ctx->buffer;
+    int total_samples = frames * ctx->channels;
+
+    for (int i = 0; i < total_samples; i++) {
+        int32_t sample = data[i];
+        if (sample > 2147483647) sample = 2147483647;
+        if (sample < -2147483648) sample = -2147483648;
+        output[i] = (int16_t)(sample >> 16);
+    }
+
+    snd_pcm_sframes_t written = snd_pcm_writei(ctx->handle, ctx->buffer, total_samples / ctx->channels);
+
+    return (written < 0) ? (int)written : (int)written;
+}
+
+/* Function: audio_cleanup
+ * Purpose: Release ALSA resources and buffers
+ * Parameters: ctx (audio context)
+ * Returns: 0 on success
+ */
+static int audio_cleanup(audio_context_t *ctx)
+{
+    if (ctx->handle) {
+        snd_pcm_drain(ctx->handle);
+        snd_pcm_close(ctx->handle);
+        ctx->handle = NULL;
+    }
+
+    if (ctx->buffer) {
+        free(ctx->buffer);
+        ctx->buffer = NULL;
+    }
+
+    return 0;
+}
+
+/* ============================================================
+ * Pitch Modulation
+ * ============================================================ */
 
 /* Function: pitch_mod_init
  * Purpose: Initialize pitch modulation with history buffer
@@ -45,10 +167,6 @@ static void pitch_mod_cleanup(pitch_mod_t *pitch)
 /* Function: pitch_mod_process
  * Purpose: Apply pitch shift to stereo buffer using resampling
  * Parameters: pitch (pitch mod), buffer (stereo buffer), frames (sample count)
- *
- * Uses linear interpolation resampling to shift pitch.
- * Positive amount = pitch up (faster playback rate)
- * Negative amount = pitch down (slower playback rate)
  */
 static void pitch_mod_process(pitch_mod_t *pitch, float *buffer, int frames)
 {
@@ -84,9 +202,14 @@ static void pitch_mod_process(pitch_mod_t *pitch, float *buffer, int frames)
         }
     }
 }
+
+/* ============================================================
+ * Schroeder Reverb
+ * ============================================================ */
+
 /* Function: reverb_comb_init
  * Purpose: Initialize comb filter with delay and feedback
- * Parameters: comb (comb filter), delay_samples (buffer size), feedback (feedback coefficient)
+ * Parameters: comb (comb filter), delay_samples (buffer size)
  */
 static void reverb_comb_init(reverb_comb_t *comb, int delay_samples)
 {
@@ -99,10 +222,6 @@ static void reverb_comb_init(reverb_comb_t *comb, int delay_samples)
 /* Function: reverb_comb_process
  * Purpose: Process audio through comb filter
  * Parameters: comb (comb filter), input (input buffer), output (output buffer), frames (sample count)
- *
- * Comb filter math: y[n] = x[n-delay] + feedback * y[n-delay]
- * Creates resonant peaks at frequencies: fs / (2 * delay * k) for k=1,2,3...
- * This gives the characteristic "comb" frequency response.
  */
 static void reverb_comb_process(reverb_comb_t *comb, float *input, float *output, int frames)
 {
@@ -116,7 +235,7 @@ static void reverb_comb_process(reverb_comb_t *comb, float *input, float *output
 
 /* Function: reverb_allpass_init
  * Purpose: Initialize all-pass filter with delay and feedback
- * Parameters: ap (all-pass filter), delay_samples (buffer size), feedback (feedback coefficient)
+ * Parameters: ap (all-pass filter), delay_samples (buffer size)
  */
 static void reverb_allpass_init(reverb_allpass_t *ap, int delay_samples)
 {
@@ -129,10 +248,6 @@ static void reverb_allpass_init(reverb_allpass_t *ap, int delay_samples)
 /* Function: reverb_allpass_process
  * Purpose: Process audio through all-pass filter
  * Parameters: ap (all-pass filter), input (input buffer), output (output buffer), frames (sample count)
- *
- * All-pass math: y[n] = -g * x[n] + x[n-delay] + g * y[n-delay]
- * Where g is feedback coefficient. This preserves frequency response
- * while adding phase-dependent delay for diffusion.
  */
 static void reverb_allpass_process(reverb_allpass_t *ap, float *input, float *output, int frames)
 {
@@ -169,51 +284,9 @@ static void reverb_allpass_cleanup(reverb_allpass_t *ap)
     }
 }
 
-/* Function: audio_graph_init
- * Purpose: Initialize audio graph with plugin manager and audio backend
- * Parameters: graph (audio graph), mgr (plugin manager), audio (audio context)
- * Returns: 0 on success, negative on allocation failure
- */
-int audio_graph_init(audio_graph_t *graph, plugin_manager_t *mgr, audio_context_t *audio)
-{
-    graph->temp_buffer = calloc(AUDIO_FRAMES * 2, sizeof(float));
-    if (!graph->temp_buffer) {
-        return -1;
-    }
-
-    graph->plugin_mgr = mgr;
-    graph->audio = audio;
-    graph->frames_per_buffer = AUDIO_FRAMES;
-
-    graph->reverb.enabled = 0;
-    graph->reverb.wet_level = 0.0f;
-    graph->reverb.dry_level = 1.0f;
-    graph->reverb.sample_rate = 48000.0f;
-
-    pitch_mod_init(&graph->pitch_mod, 48000.0f);
-
-    for (int i = 0; i < REVERB_COMB_COUNT; i++) {
-        reverb_comb_init(&graph->reverb.combs[i], COMB_DELAYS[i]);
-    }
-
-    for (int i = 0; i < REVERB_ALLPASS_COUNT; i++) {
-        reverb_allpass_init(&graph->reverb.allpasses[i], ALLPASS_DELAYS[i]);
-    }
-
-    return 0;
-}
-
 /* Function: apply_schroeder_reverb
  * Purpose: Apply Schroeder reverb algorithm to audio buffer
  * Parameters: graph (audio graph), buffer (stereo buffer), frames (sample count)
- *
- * Schroeder architecture:
- * 1. Parallel comb filters with different delays create frequency-dependent
- *    decay and early reflections. Each comb has unique resonant frequencies.
- * 2. Outputs of combs are summed (equal-power combination).
- * 3. Summed signal passes through series all-pass filters for diffusion,
- *    which smears the sound while preserving spectral balance.
- * 4. Wet/dry mixing combines processed and original signals.
  */
 static void apply_schroeder_reverb(audio_graph_t *graph, float *buffer, int frames)
 {
@@ -246,13 +319,56 @@ static void apply_schroeder_reverb(audio_graph_t *graph, float *buffer, int fram
     }
 }
 
+/* ============================================================
+ * Audio Graph (public interface)
+ * ============================================================ */
+
+/* Function: audio_graph_init
+ * Purpose: Initialize audio graph with ALSA device and plugin manager
+ * Parameters: graph (audio graph), mgr (plugin manager), device (ALSA device name)
+ * Returns: 0 on success, negative on failure
+ */
+int audio_graph_init(audio_graph_t *graph, plugin_manager_t *mgr, const char *device)
+{
+    if (audio_init(&graph->audio, device) < 0) {
+        return -1;
+    }
+
+    graph->temp_buffer = calloc(AUDIO_FRAMES * 2, sizeof(float));
+    if (!graph->temp_buffer) {
+        audio_cleanup(&graph->audio);
+        return -1;
+    }
+
+    graph->plugin_mgr = mgr;
+    graph->frames_per_buffer = AUDIO_FRAMES;
+
+    graph->reverb.enabled = 0;
+    graph->reverb.wet_level = 0.0f;
+    graph->reverb.dry_level = 1.0f;
+    graph->reverb.sample_rate = 48000.0f;
+
+    pitch_mod_init(&graph->pitch_mod, 48000.0f);
+
+    for (int i = 0; i < REVERB_COMB_COUNT; i++) {
+        reverb_comb_init(&graph->reverb.combs[i], COMB_DELAYS[i]);
+    }
+
+    for (int i = 0; i < REVERB_ALLPASS_COUNT; i++) {
+        reverb_allpass_init(&graph->reverb.allpasses[i], ALLPASS_DELAYS[i]);
+    }
+
+    return 0;
+}
+
 /* Function: audio_graph_process
- * Purpose: Process audio frame through current plugin and apply reverb
- * Parameters: graph (audio graph), output (int32 output buffer)
+ * Purpose: Process one buffer of audio through current plugin and output to ALSA
+ * Parameters: graph (audio graph)
  * Returns: 0 on success
  */
-int audio_graph_process(audio_graph_t *graph, int32_t *output)
+int audio_graph_process(audio_graph_t *graph)
 {
+    int32_t output_buffer[AUDIO_FRAMES * 2];
     int frames = graph->frames_per_buffer;
 
     memset(graph->temp_buffer, 0, frames * 2 * sizeof(float));
@@ -270,14 +386,16 @@ int audio_graph_process(audio_graph_t *graph, int32_t *output)
         float sample = graph->temp_buffer[i];
         if (sample > 1.0f) sample = 1.0f;
         if (sample < -1.0f) sample = -1.0f;
-        output[i] = (int32_t)(sample * 2147483647.0f);
+        output_buffer[i] = (int32_t)(sample * 2147483647.0f);
     }
+
+    audio_write(&graph->audio, output_buffer, frames);
 
     return 0;
 }
 
 /* Function: audio_graph_cleanup
- * Purpose: Release audio graph resources including reverb filters
+ * Purpose: Release audio graph and ALSA resources
  * Parameters: graph (audio graph)
  * Returns: 0 on success
  */
@@ -298,16 +416,14 @@ int audio_graph_cleanup(audio_graph_t *graph)
 
     pitch_mod_cleanup(&graph->pitch_mod);
 
+    audio_cleanup(&graph->audio);
+
     return 0;
 }
 
 /* Function: audio_graph_set_reverb
  * Purpose: Set reverb intensity and enable/disable reverb
  * Parameters: graph (audio graph), level (reverb amount 0.0 to 1.0)
- *
- * At level 0: reverb disabled, dry signal only.
- * At higher levels: wet signal increases while dry decreases for balance.
- * The wet/dry ratio follows: wet = level * 0.6, dry = 1.0 - level * 0.4
  */
 void audio_graph_set_reverb(audio_graph_t *graph, float level)
 {
@@ -323,12 +439,6 @@ void audio_graph_set_reverb(audio_graph_t *graph, float level)
 /* Function: audio_graph_set_pitch_mod
  * Purpose: Set pitch modulation from CC 01 (mod wheel)
  * Parameters: graph (audio graph), value (0-127 from CC01)
- *
- * CC 01 range is 0-127. For pitch modulation:
- *   0-63: negative pitch shift (downward)
- *   64: no pitch shift (center)
- *   65-127: positive pitch shift (upward)
- * Maps to approximately +/- 1 octave range.
  */
 void audio_graph_set_pitch_mod(audio_graph_t *graph, int value)
 {

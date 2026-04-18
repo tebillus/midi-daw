@@ -1,0 +1,5 @@
+there should be a loop fn that's activated by pressing key "l" and then a subsequent note-on event; the loop stops when "l" is pressed again
+
+there should be a recording fn that's activated by pressing key "k"; the recording stops when "k" is pressed again
+
+

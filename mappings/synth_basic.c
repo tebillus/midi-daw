@@ -2,22 +2,16 @@
  *
  * CC Mappings:
  *   CC1  (Mod Wheel)    -> modulation
- *   CC7  (Volume)       -> volume
- *   CC74 (Filter Cutoff)-> cutoff
- *   CC71 (Resonance)    -> resonance
- *   CC73 (Attack)       -> attack
- *   CC72 (Release)      -> release
- *   CC91 (Reverb Send)  -> reverb
+ *   CC70 (Reverb)       -> reverb
+ *   Other CCs           -> pass through to plugin
  *
  * PC Mappings:
  *   PC0  -> Oscillator plugin
  *   PC1  -> Fluidsynth plugin
  */
 
-#include "../mappings/mapping_common.h"
-#include "../src/midi_input.h"
-#include "../src/plugin_system.h"
-#include "../src/audio_graph.h"
+#include "../include/plugin_api.h"
+#include "../src/daw.h"
 
 const char *mapping_get_name(void)
 {

@@ -1,0 +1,513 @@
+---
+
+MODULAR MIDI DAW GAME PLAN
+Akai MPK Mini Default MIDI Mappings
+| Control | MIDI Message | Number |
+|---------|--------------|--------|
+| Pads 1-8 | Note On/Off | C1(36) → G1(43) |
+| Knobs 1-8 | CC | 1, 2, 7, 10, 11, 74, 71, 91 |
+| Keys | Note On/Off | 0-127 |
+| Octave Up/Down | CC | 92, 93 |
+| Sustain Pedal | CC 64 | 64 |
+| MIDI Channel | Configurable | 1-16 (default: 1) |
+
+---
+
+Architecture Overview
+┌─────────────────────────────────────────────────────────────────┐
+│                      MAIN APPLICATION                           │
+│                    (main.c / app.c)                             │
+├─────────────────────────────────────────────────────────────────┤
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────┐  │
+│  │ MIDI INPUT   │  │ AUDIO ENGINE │  │ TRACK MANAGER        │  │
+│  │ (alsa_midi.c)│  │(portaudio.c)  │  │(tracks.c)            │  │
+│  └──────┬───────┘  └──────┬───────┘  └──────────┬───────────┘  │
+│         │                 │                      │               │
+│         ▼                 ▼                      ▼               │
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │              CONTROL MAPPER (mpk_mini_mapper.c)         │    │
+│  │   Maps MIDI → Sounds → Effects → Recording              │    │
+│  └─────────────────────────┬───────────────────────────────┘    │
+│                            │                                    │
+│  ┌─────────────────────────▼───────────────────────────────┐    │
+│  │              SOUNDFONT MANAGER (fluidsynth.c)           │    │
+│  │            Loads SF2 → Creates Channels → Handles MIDI   │    │
+│  └─────────────────────────────────────────────────────────┘    │
+│                                                                 │
+│  ┌─────────────────────────┬───────────────────────────────┐    │
+│  │    LOOPER/RECORDER     │      FILE I/O (wav.c)         │    │
+│  │   (looper.c)           │                               │    │
+│  └─────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────┘
+
+---
+
+Module 1: MIDI Input Handler
+
+// alsa_midi.h
+
+#ifndef ALSA_MIDI_H
+#define ALSA_MIDI_H
+#include <alsa/asoundlib.h>
+
+typedef struct {
+    snd_seq_t *seq;
+    int port_id;
+    int running;
+} MidiInput;
+
+typedef enum {
+    MIDI_EVENT_NOTE_ON,
+    MIDI_EVENT_NOTE_OFF,
+    MIDI_EVENT_CC,
+    MIDI_EVENT_PITCHBEND
+} MidiEventType;
+
+typedef struct {
+    MidiEventType type;
+    int channel;
+    int param;      // note number or CC number
+    int value;      // velocity or CC value
+} MidiMessage;
+
+MidiInput* midi_input_create(const char *client_name);
+
+int midi_input_subscribe(MidiInput *input, int target_client, int target_port);
+
+int midi_input_poll(MidiInput *input);
+
+int midi_input_read(MidiInput *input, MidiMessage *msg);
+
+void midi_input_destroy(MidiInput *input);
+
+#endif
+
+// alsa_midi.c
+
+#include "alsa_midi.h"
+#include <stdio.h>
+#include <poll.h>
+
+MidiInput* midi_input_create(const char *client_name) {
+    MidiInput *input = malloc(sizeof(MidiInput));
+    snd_seq_open(&input->seq, "default", SND_SEQ_OPEN_INPUT, 0);
+    snd_seq_set_client_name(input->seq, client_name);
+    input->port_id = snd_seq_create_simple_port(input->seq, "input",
+        SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+        SND_SEQ_PORT_TYPE_MIDI_GENERIC);
+    input->running = 1;
+    return input;
+}
+
+int midi_input_poll(MidiInput *input) {
+    struct pollfd pfd;
+    snd_seq_poll_descriptors(input->seq, &pfd, 1, POLLIN);
+    return poll(&pfd, 1, 0);
+}
+
+int midi_input_read(MidiInput *input, MidiMessage *msg) {
+    snd_seq_event_t *ev;
+    if (snd_seq_event_input(input->seq, &ev) < 0) return 0;
+    
+    switch (ev->type) {
+        case SND_SEQ_EVENT_NOTEON:
+            msg->type = (ev->data.note.velocity > 0) ? MIDI_EVENT_NOTE_ON : MIDI_EVENT_NOTE_OFF;
+            msg->channel = ev->data.note.channel;
+            msg->param = ev->data.note.note;
+            msg->value = ev->data.note.velocity;
+            break;
+        case SND_SEQ_EVENT_NOTEOFF:
+            msg->type = MIDI_EVENT_NOTE_OFF;
+            msg->channel = ev->data.note.channel;
+            msg->param = ev->data.note.note;
+            msg->value = 0;
+            break;
+        case SND_SEQ_EVENT_CONTROLLER:
+            msg->type = MIDI_EVENT_CC;
+            msg->channel = ev->data.control.channel;
+            msg->param = ev->data.control.param;
+            msg->value = ev->data.control.value;
+            break;
+        default:
+            snd_seq_free_event(ev);
+            return 0;
+    }
+    snd_seq_free_event(ev);
+    return 1;
+}
+
+---
+Module 2: MPK Mini Control Mapper
+
+// mpk_mini_mapper.h
+#ifndef MPK_MINI_MAPPER_H
+#define MPK_MINI_MAPPER_H
+#define MPK_PAD_COUNT 8
+#define MPK_KNOB_COUNT 8
+typedef enum {
+    CONTROL_TYPE_PAD,
+    CONTROL_TYPE_KNOB,
+    CONTROL_TYPE_KEY,
+    CONTROL_TYPE_BUTTON
+} ControlType;
+
+typedef struct {
+    ControlType type;
+    int mdk_number;      // 1-8 for pads/knobs
+    int midi_note;       // for pads/keys
+    int midi_cc;         // for knobs/buttons
+    char name[64];
+    void *callback_data;
+    void (*callback)(int value, void *data);
+} MPKControl;
+
+typedef struct {
+    MPKControl pads[MPK_PAD_COUNT];
+    MPKControl knobs[MPK_KNOB_COUNT];
+    void (*note_callback)(int note, int velocity, void *data);
+    void (*cc_callback)(int cc, int value, void *data);
+} MPKMapper;
+
+MPKMapper* mpk_mapper_create(void);
+
+void mpk_mapper_set_pad(MPKMapper *m, int pad_num, int note, const char *name);
+
+void mpk_mapper_set_knob(MPKMapper *m, int knob_num, int cc, const char *name);
+
+void mpk_mapper_set_note_callback(MPKMapper *m, void (*cb)(int, int, void*));
+
+void mpk_mapper_set_cc_callback(MPKMapper *m, void (*cb)(int, int, void*));
+
+void mpk_mapper_process(MPKMapper *m, MidiMessage *msg);
+
+void mpk_mapper_destroy(MPKMapper *m);
+
+#endif
+
+// mpk_mini_mapper.c
+
+#include "mpk_mini_mapper.h"
+#include <string.h>
+
+MPKMapper* mpk_mapper_create(void) {
+    MPKMapper *m = malloc(sizeof(MPKMapper));
+    for (int i = 0; i < MPK_PAD_COUNT; i++) {
+        m->pads[i].type = CONTROL_TYPE_PAD;
+        m->pads[i].mdk_number = i + 1;
+        m->pads[i].midi_note = 36 + i;  // C1-G1
+        snprintf(m->pads[i].name, 64, "Pad %d", i + 1);
+    }
+    for (int i = 0; i < MPK_KNOB_COUNT; i++) {
+        m->knobs[i].type = CONTROL_TYPE_KNOB;
+        m->knobs[i].mdk_number = i + 1;
+        m->knobs[i].midi_cc = 1 + i;  // CC 1-8
+        snprintf(m->knobs[i].name, 64, "Knob %d", i + 1);
+    }
+    m->note_callback = NULL;
+    m->cc_callback = NULL;
+    return m;
+}
+
+void mpk_mapper_set_pad(MPKMapper *m, int pad_num, int note, const char *name) {
+    if (pad_num >= 1 && pad_num <= MPK_PAD_COUNT) {
+        m->pads[pad_num - 1].midi_note = note;
+        if (name) strncpy(m->pads[pad_num - 1].name, name, 63);
+    }
+}
+
+void mpk_mapper_set_knob(MPKMapper *m, int knob_num, int cc, const char *name) {
+    if (knob_num >= 1 && knob_num <= MPK_KNOB_COUNT) {
+        m->knobs[knob_num - 1].midi_cc = cc;
+        if (name) strncpy(m->knobs[knob_num - 1].name, name, 63);
+    }
+}
+
+void mpk_mapper_process(MPKMapper *m, MidiMessage *msg) {
+    if (msg->type == MIDI_EVENT_NOTE_ON || msg->type == MIDI_EVENT_NOTE_OFF) {
+        if (m->note_callback) {
+            m->note_callback(msg->param, msg->value, NULL);
+        }
+        for (int i = 0; i < MPK_PAD_COUNT; i++) {
+            if (m->pads[i].midi_note == msg->param && m->pads[i].callback) {
+                m->pads[i].callback(msg->value, m->pads[i].callback_data);
+            }
+        }
+    } else if (msg->type == MIDI_EVENT_CC) {
+        if (m->cc_callback) {
+            m->cc_callback(msg->param, msg->value, NULL);
+        }
+        for (int i = 0; i < MPK_KNOB_COUNT; i++) {
+            if (m->knobs[i].midi_cc == msg->param && m->knobs[i].callback) {
+                m->knobs[i].callback(msg->value, m->knobs[i].callback_data);
+            }
+        }
+    }
+}
+
+---
+
+Module 3: SoundFont Manager
+
+// fluidsynth_manager.h
+
+#ifndef FLUIDSYNTH_MANAGER_H
+#define FLUIDSYNTH_MANAGER_H
+#include <fluidsynth.h>
+#define MAX_CHANNELS 16
+
+typedef struct {
+    fluid_synth_t *synth;
+    fluid_settings_t *settings;
+    fluid_audio_driver_t *driver;
+    int soundfont_id;
+    int channel_instrument[MAX_CHANNELS];
+} SoundFontManager;
+
+typedef struct {
+    int bank;
+    int program;
+    char name[64];
+} InstrumentDef;
+
+SoundFontManager* sfm_create(double sample_rate);
+
+int sfm_load_soundfont(SoundFontManager *sfm, const char *path);
+
+void sfm_set_instrument(SoundFontManager *sfm, int channel, int bank, int program);
+
+void sfm_note_on(SoundFontManager *sfm, int channel, int note, int velocity);
+
+void sfm_note_off(SoundFontManager *sfm, int channel, int note);
+
+void sfm_cc(SoundFontManager *sfm, int channel, int cc, int value);
+
+void sfm_destroy(SoundFontManager *sfm);
+
+#endif
+
+// fluidsynth_manager.c
+
+#include "fluidsynth_manager.h"
+#include <stdio.h>
+
+SoundFontManager* sfm_create(double sample_rate) {
+    SoundFontManager *sfm = malloc(sizeof(SoundFontManager));
+    sfm->settings = new_fluid_settings();
+    fluid_settings_setstr(sfm->settings, "audio.driver", "alsa");
+    fluid_settings_setnum(sfm->settings, "synth.sample-rate", sample_rate);
+    fluid_settings_setint(sfm->settings, "audio.period-size", 128);
+    fluid_settings_setint(sfm->settings, "audio.periods", 4);
+    
+    sfm->synth = new_fluid_synth(sfm->settings);
+    sfm->driver = new_fluid_audio_driver(sfm->settings, sfm->synth);
+    
+    for (int i = 0; i < MAX_CHANNELS; i++) {
+        sfm->channel_instrument[i] = -1;
+    }
+    
+    return sfm;
+}
+
+int sfm_load_soundfont(SoundFontManager *sfm, const char *path) {
+    sfm->soundfont_id = fluid_synth_sfload(sfm->synth, path, 1);
+    return sfm->soundfont_id;
+}
+
+void sfm_set_instrument(SoundFontManager *sfm, int channel, int bank, int program) {
+    fluid_synth_program_select(sfm->synth, channel, sfm->soundfont_id, bank, program);
+    sfm->channel_instrument[channel] = (bank << 8) | program;
+}
+
+void sfm_note_on(SoundFontManager *sfm, int channel, int note, int velocity) {
+    fluid_synth_noteon(sfm->synth, channel, note, velocity);
+}
+
+void sfm_note_off(SoundFontManager *sfm, int channel, int note) {
+    fluid_synth_noteoff(sfm->synth, channel, note);
+}
+
+void sfm_cc(SoundFontManager *sfm, int channel, int cc, int value) {
+    fluid_synth_cc(sfm->synth, channel, cc, value);
+}
+
+---
+
+Module 4: Multi-Track Recorder
+
+// track_recorder.h
+
+#ifndef TRACK_RECORDER_H
+#define TRACK_RECORDER_H
+
+#include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_TRACKS 16
+#define MAX_LOOP_SAMPLES 441000  // 10 seconds at 44100Hz
+
+typedef struct {
+    float *buffer;
+    size_t size;
+    size_t write_pos;
+    size_t play_pos;
+    bool is_looped;
+    bool is_muted;
+    float volume;
+    char name[64];
+    FILE *wav_file;
+} AudioTrack;
+
+typedef struct {
+    AudioTrack *tracks[MAX_TRACKS];
+    int track_count;
+    int active_track;
+    float *mix_buffer;
+    size_t sample_rate;
+    bool is_playing;
+    bool is_recording;
+    size_t current_position;
+    size_t loop_start;
+    size_t loop_end;
+    float master_volume;
+} TrackRecorder;
+
+TrackRecorder* tr_create(size_t sample_rate);
+
+int tr_add_track(TrackRecorder *tr, const char *name);
+
+void tr_record_track(TrackRecorder *tr, int track_index, const float *samples, size_t count);
+
+void tr_playback_track(TrackRecorder *tr, int track_index, float *output, size_t count);
+
+void tr_mix_all(TrackRecorder *tr, float *output, size_t count);
+
+void tr_set_loop(TrackRecorder *tr, size_t start, size_t end);
+
+void tr_toggle_recording(TrackRecorder *tr, int track_index);
+
+void tr_destroy(TrackRecorder *tr);
+
+#endif
+
+// track_recorder.c
+
+#include "track_recorder.h"
+#include <string.h>
+#include <stdlib.h>
+
+TrackRecorder* tr_create(size_t sample_rate) {
+    TrackRecorder *tr = malloc(sizeof(TrackRecorder));
+    tr->sample_rate = sample_rate;
+    tr->track_count = 0;
+    tr->active_track = -1;
+    tr->mix_buffer = malloc(MAX_LOOP_SAMPLES * sizeof(float));
+    tr->is_playing = false;
+    tr->is_recording = false;
+    tr->current_position = 0;
+    tr->loop_start = 0;
+    tr->loop_end = MAX_LOOP_SAMPLES;
+    tr->master_volume = 1.0f;
+    return tr;
+}
+
+int tr_add_track(TrackRecorder *tr, const char *name) {
+    if (tr->track_count >= MAX_TRACKS) return -1;
+    
+    AudioTrack *track = malloc(sizeof(AudioTrack));
+    track->buffer = calloc(MAX_LOOP_SAMPLES, sizeof(float));
+    track->size = MAX_LOOP_SAMPLES;
+    track->write_pos = 0;
+    track->play_pos = 0;
+    track->is_looped = false;
+    track->is_muted = false;
+    track->volume = 1.0f;
+    strncpy(track->name, name, 63);
+    track->wav_file = NULL;
+    
+    tr->tracks[tr->track_count++] = track;
+    return tr->track_count - 1;
+}
+
+void tr_mix_all(TrackRecorder *tr, float *output, size_t frame_count) {
+    memset(output, 0, frame_count * sizeof(float));
+    size_t channels = 1;  // Mono for simplicity
+    
+    for (int i = 0; i < tr->track_count; i++) {
+        AudioTrack *track = tr->tracks[i];
+        if (track->is_muted) continue;
+        
+        for (size_t f = 0; f < frame_count * channels; f++) {
+            size_t pos = (tr->current_position + f) % track->size;
+            output[f] += track->buffer[pos] * track->volume;
+        }
+    }
+    
+    for (size_t f = 0; f < frame_count * channels; f++) {
+        output[f] *= tr->master_volume;
+    }
+    
+    tr->current_position = (tr->current_position + frame_count * channels);
+    if (tr->current_position >= tr->loop_end) {
+        tr->current_position = tr->loop_start;
+    }
+}
+
+void tr_toggle_recording(TrackRecorder *tr, int track_index) {
+    if (track_index >= 0 && track_index < tr->track_count) {
+        tr->is_recording = !tr->is_recording;
+        tr->active_track = track_index;
+        tr->current_position = tr->loop_start;
+    }
+}
+
+---
+
+Recommended Makefile
+
+CC = gcc
+CFLAGS = -Wall -O2 -g
+LDFLAGS = -lasound -lpthread -lfluidsynth -lm
+TARGET = midi_daw
+SOURCES = main.c alsa_midi.c mpk_mini_mapper.c fluidsynth_manager.c track_recorder.c wav.c
+HEADERS = alsa_midi.h mpk_mini_mapper.h fluidsynth_manager.h track_recorder.h wav.h
+OBJS = $(SOURCES:.c=.o)
+all: $(TARGET)
+$(TARGET): $(OBJS)
+	$(CC) $(OBJS) -o $@ $(LDFLAGS)
+%.o: %.c $(HEADERS)
+	$(CC) $(CFLAGS) -c $< -o $@
+clean:
+	rm -f $(OBJS) $(TARGET)
+.PHONY: all clean
+
+---
+
+Suggested Control Mapping for MPK Mini
+| Control | Default | Recommended Function |
+|---------|---------|---------------------|
+| Pad 1 | C1 | Track 1 Record Arm |
+| Pad 2 | D1 | Track 2 Record Arm |
+| Pad 3 | E1 | Track 3 Record Arm |
+| Pad 4 | F1 | Track 4 Record Arm |
+| Pad 5 | G1 | Loop Toggle |
+| Pad 6 | A1 | Stop All |
+| Pad 7 | B1 | Play/Pause |
+| Pad 8 | C2 | Metronome |
+| Knob 1 | CC1 | Master Volume |
+| Knob 2 | CC2 | Reverb Mix |
+| Knob 3 | CC7 | Channel 1 Volume |
+| Knob 4 | CC10 | Channel 1 Pan |
+| Knob 5 | CC11 | Expression |
+| Knob 6 | CC74 | Filter Cutoff |
+| Knob 7 | CC71 | Resonance |
+| Knob 8 | CC91 | Chorus Mix |
+| Oct Up | CC92 | Next Instrument |
+| Oct Dn | CC93 | Previous Instrument |
+
+---
+
+Key Dependencies
+
+# Arch
+sudo pacman -S alsa-lib fluidsynth portaudio libsndfile
