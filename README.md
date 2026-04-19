@@ -18,27 +18,6 @@ A modular, plugin-based MIDI synthesizer DAW written in C with ALSA backend.
 - **SoundFont Support**: FluidSynth plugin for SF2 playback (default: FluidR3_GM)
 - **MPK Mini Support**: Pre-configured for client 20 (keyboard/drums)
 
-## Project Structure
-
-```
-midi-daw/
-├── src/                    # Core framework
-│   ├── daw.h               # Consolidated header (all types and prototypes)
-│   ├── audio.c              # ALSA PCM backend + Schroeder reverb + pitch mod
-│   ├── midi_input.c         # ALSA sequencer input with dispatch tables
-│   ├── modules.c            # Plugin loader + mapping preset loader
-│   └── main.c               # Main loop and keyboard control
-├── include/plugin_api.h     # Plugin and mapping ABI/interface
-├── plugins/                 # Runtime-loadable plugins
-│   ├── oscillator/          # Polyphonic sine wave (16 voices)
-│   └── fluidsynth/          # FluidSynth SoundFont playback
-├── mappings/                # Runtime-loadable mapping presets
-│   ├── synth_basic.c        # Synth CC/PC mapping (mod wheel, reverb)
-│   └── drums_basic.c        # Drums CC/PC mapping (volume, pan, reverb)
-├── config/soundfonts.yml    # SoundFont configuration
-└── midimap-mpk.txt          # MPK Mini MIDI reference
-```
-
 ## Building
 
 ```bash
@@ -64,28 +43,6 @@ export MIDI_DAW_MAPPING_DIR=./mappings
 # Run the DAW
 ./daw-bin
 ```
-
-## Keyboard Controls
-
-| Key | Action |
-|-----|--------|
-| W | Switch to oscillator plugin |
-| E | Switch to fluidsynth plugin |
-| R | Reload current plugin (hot-swap) |
-| 1 | Activate synth_basic mapping |
-| 2 | Activate drums_basic mapping |
-| 3 | Switch to next mapping |
-| 4 | Switch to previous mapping |
-| Q / Ctrl+C | Quit |
-
-## MIDI Configuration
-
-Default setup for MPK Mini (client 20, port 0):
-- Channel 0: Main keyboard (notes 48-72)
-- Channel 9: Drum pads (notes 36-43)
-- CC 1: Mod wheel / pitch modulation
-- CC 70-77: Parameter knobs
-- Program Change: Plugin switching via mapping presets
 
 ## DSP Effects
 
